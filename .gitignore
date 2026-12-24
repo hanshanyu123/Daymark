@@ -1,0 +1,17 @@
+# macOS & Xcode
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+build/
+.build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcresult
+*.log
+
+# SwiftPM / Editor
+.swiftpm/
+.vscode/
+.idea/
