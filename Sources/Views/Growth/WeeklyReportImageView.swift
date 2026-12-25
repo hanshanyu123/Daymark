@@ -6,6 +6,7 @@ struct WeeklyReportImageView: View {
     let seconds: Int
     let done: Int
     let total: Int
+    let goals: [WeeklyGoal]
     let categories: [LedgerStatistics.Category]
     let outputs: [String]
     let highlights: String
@@ -23,6 +24,13 @@ struct WeeklyReportImageView: View {
                 metric("学习时长", LedgerFormat.hoursOrMinutes(seconds))
                 metric("完成行动", "\(done)/\(total)")
                 Spacer(minLength: 0)
+            }
+            if !goals.isEmpty {
+                reportSection("本周目标达成") {
+                    ForEach(goals) { WeeklyGoalRow(goal: $0) }
+                }
+                .padding(16)
+                .background(RoseInkTheme.surfaceRaised, in: RoundedRectangle(cornerRadius: 16))
             }
             if !categories.isEmpty {
                 reportSection("科目投入") {

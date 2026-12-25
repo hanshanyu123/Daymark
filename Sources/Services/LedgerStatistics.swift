@@ -8,6 +8,8 @@ struct SessionFact {
     let categoryName: String
     let colorToken: String
     let actionItemId: UUID?
+    var sessionID: UUID? = nil
+    var title = ""
 }
 
 struct ActionProgress {
@@ -31,6 +33,58 @@ struct LedgerStatistics {
         let seconds: Int
         let colorToken: String
         var id: String { name }
+    }
+
+    /// Day weights come from the union of the best available segment ranges, clipped to the record bounds.
+    /// Rounding cumulative totals leaves the final slice with exactly the remaining net seconds.
+    static func dailyShares(seconds: Int, start: Date, end: Date, segments: [FocusSegment],
+                            weeks: WeekCalculator) -> [(day: Date, seconds: Int)] {
+        intervalShares(seconds: seconds, start: start, end: end, segments: segments,
+                       component: .day, calendar: weeks.calendar)
+    }
+
+    static func intervalShares(seconds: Int, start: Date, end: Date, segments: [FocusSegment],
+                               component: Calendar.Component, calendar: Calendar) -> [(day: Date, seconds: Int)] {
+        guard seconds > 0, start < end else { return [] }
+        var weights: [Date: TimeInterval] = [:]
+        var previousEnd = start
+        let usable = segments.filter { max(start, $0.start) < min(end, $0.end) }
+        let intervals = usable.isEmpty ? [FocusSegment(start: start, end: end)] : usable.sorted { $0.start < $1.start }
+        for interval in intervals {
+            var cursor = max(start, previousEnd, interval.start)
+            let finish = min(end, interval.end)
+            guard cursor < finish else { continue }
+            previousEnd = finish
+            while cursor < finish, let day = calendar.dateInterval(of: component, for: cursor), day.end > cursor {
+                let boundary = min(finish, day.end)
+                weights[day.start, default: 0] += boundary.timeIntervalSince(cursor)
+                cursor = boundary
+            }
+        }
+        let days = weights.keys.sorted()
+        let total = days.reduce(0.0) { $0 + (weights[$1] ?? 0) }
+        guard total > 0 else { return [] }
+
+        var cumulative = 0.0
+        var allocated = 0
+        return days.enumerated().compactMap { index, day in
+            cumulative += weights[day] ?? 0
+            let rounded = (Double(seconds) * (cumulative / total)).rounded()
+            let target = index == days.count - 1 || rounded >= Double(seconds) ? seconds : Int(rounded)
+            let share = target - allocated
+            allocated = target
+            return share > 0 ? (day, share) : nil
+        }
+    }
+
+    static func seconds(on date: Date, facts: [SessionFact], calendar: Calendar = .current) -> Int {
+        facts.reduce(0) { total, fact in
+            total + (calendar.isDate(fact.startedAt, inSameDayAs: date) ? fact.durationSeconds : 0)
+        }
+    }
+
+    static func seconds(in weekKey: String, facts: [SessionFact]) -> Int {
+        facts.reduce(0) { $0 + ($1.weekKey == weekKey ? $1.durationSeconds : 0) }
     }
 
     static func progress(id: UUID, weekKey: String, day: Date?, kind: TrackingKind, target: Int,

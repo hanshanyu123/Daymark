@@ -5,6 +5,11 @@ import UIKit
 struct FocusSessionView: View {
     let standbyAction: ActionItem?
     var standbySubject: String? = nil
+    var standbyNote = ""
+    @State private var backdate: FocusStart?
+    @State private var customTime = Date.now
+    @State private var customLimit = Date.now
+    @State private var showingCustomTime = false
     @Environment(TimerManager.self) private var timer
     @Environment(CalendarSyncService.self) private var calendar
     @Environment(SubjectStore.self) private var subjectStore
@@ -27,6 +32,7 @@ struct FocusSessionView: View {
         let category: String
         let sessionID: UUID
     }
+    @State private var reachedFinishThreshold: Date?
     @State private var keepAwake = false
     @State private var discard = false
 
@@ -71,13 +77,19 @@ struct FocusSessionView: View {
                                 .padding(.top, 2)
                                 .padding(.bottom, 4)
                         }
-                        if let snapshot, !snapshot.isPaused {
-                            TimelineView(.periodic(from: snapshot.runningSince ?? snapshot.startedAt, by: 1)) { timeline in
+                        if let snapshot, let running = snapshot.runningSince {
+                            let origin = running.addingTimeInterval(-snapshot.accumulatedSeconds)
+                            TimelineView(.periodic(from: origin, by: preferences.hideSeconds ? 60 : 1)) { timeline in
                                 clock(Int(snapshot.elapsed(at: timeline.date)))
+                            }
+                        } else if snapshot == nil, let backdate {
+                            TimelineView(.periodic(from: backdate.date, by: 1)) { timeline in
+                                clock(Int(timeline.date.timeIntervalSince(backdate.date)))
                             }
                         } else {
                             clock(Int(snapshot?.accumulatedSeconds ?? 0))
                         }
+                        if snapshot == nil { startTimeMenu }
                         if snapshot?.isPaused == true {
                             Label("已暂停", systemImage: "pause.fill")
                                 .font(.subheadline.weight(.medium))
@@ -93,13 +105,7 @@ struct FocusSessionView: View {
 
                         Spacer(minLength: 28)
                         VStack(spacing: 15) {
-                            if let snapshot, !snapshot.isPaused {
-                                TimelineView(.periodic(from: snapshot.runningSince ?? snapshot.startedAt, by: 1)) { timeline in
-                                    controls(snapshot, at: timeline.date)
-                                }
-                            } else {
-                                controls(snapshot, at: .now)
-                            }
+                            controls(snapshot)
                             Toggle("保持屏幕常亮", isOn: $keepAwake)
                                 .font(.footnote).foregroundStyle(RoseInkTheme.textPrimary)
                                 .padding(.horizontal, 4)
@@ -118,25 +124,56 @@ struct FocusSessionView: View {
             FocusRibbonView(state: silkState)
                 .ignoresSafeArea()
         }
+        .task(id: finishThreshold) {
+            guard let threshold = finishThreshold else { return }
+            let wait = threshold.timeIntervalSinceNow
+            if wait > 0 {
+                do { try await Task.sleep(for: .seconds(wait)) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            reachedFinishThreshold = threshold
+        }
         .onAppear {
             if let snapshot {
                 title = snapshot.customFreeTitle ?? ""
                 note = snapshot.draftNote
                 let trimmed = snapshot.categoryName.ledgerTrimmed
-                if scopedSubjects.contains(where: { $0.name.compare(trimmed, options: .caseInsensitive) == .orderedSame }) {
-                    selectedSubject = trimmed
-                } else {
-                    selectedSubject = ""
-                }
-                if let standbySubject { selectSubject(standbySubject) }
+                let base = attributedAction?.categoryName.ledgerTrimmed ?? ""
+                let isSubject = trimmed.caseInsensitiveCompare(base) != .orderedSame
+                let inScope = scopedSubjects.contains { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
+                selectedSubject = isSubject && (snapshot.linkedActionItemId != nil || inScope) ? trimmed : ""
             } else {
                 selectedSubject = standbySubject?.ledgerTrimmed ?? ""
+                note = standbyNote
             }
         }
         .onChange(of: focus) { old, new in
             if old == .title && new != .title { commitTitle() }
         }
         .onChange(of: note) { _, value in timer.updateDraft(note: value) }
+        .sheet(isPresented: $showingCustomTime) {
+            NavigationStack {
+                DatePicker("起计时间", selection: $customTime, in: FocusStart.customRange(now: customLimit),
+                           displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.wheel)
+                    .labelsHidden()
+                    .navigationTitle("自定义起计时间")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showingCustomTime = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("确定") {
+                                backdate = FocusStart.custom(customTime, now: .now)
+                                showingCustomTime = false
+                            }
+                        }
+                    }
+            }
+            .presentationDetents([.height(320), .large])
+        }
         .sheet(item: $draft) { confirmation in
             ManualSessionSheet(confirmation: confirmation, sync: calendar.autoRecords)
                 .presentationDetents([.medium, .large])
@@ -175,15 +212,50 @@ struct FocusSessionView: View {
             .contentShape(Rectangle())
     }
 
+    private var startTimeMenu: some View {
+        Menu {
+            Button("现在") { backdate = nil }
+            ForEach(FocusStart.presets, id: \.self) { minutes in
+                Button("\(minutes) 分钟前") { backdate = .preset(minutes, now: .now) }
+            }
+            Button("自定义起计时间") {
+                customLimit = .now
+                let range = FocusStart.customRange(now: customLimit)
+                customTime = max(range.lowerBound, min(backdate?.date ?? customLimit, range.upperBound))
+                showingCustomTime = true
+            }
+        } label: {
+            Label(backdate?.label ?? "起计：现在", systemImage: "clock")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(backdate == nil ? RoseInkTheme.textSecondary : RoseInkTheme.accent)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(backdate == nil ? RoseInkTheme.surfaceRaised.opacity(0.65) : RoseInkTheme.accentSoft, in: Capsule())
+                .frame(minHeight: 44)
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel(backdate?.label ?? "起计：现在")
+    }
+
     private func clock(_ elapsed: Int) -> some View {
-        Text(LedgerFormat.clock(elapsed))
-            .font(.system(size: 72, weight: .light))
-            .foregroundStyle(RoseInkTheme.heroNumber)
-            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
-            .frame(maxWidth: .infinity, minHeight: 104)
-            .accessibilityLabel(LedgerFormat.duration(elapsed))
-            .accessibilityHint(timer.snapshot.map { $0.isPaused ? "已暂停" : "计时中" } ?? "待开始")
-            .onTapGesture { focus = nil }
+        let active = timer.snapshot != nil
+        let hidden = active && preferences.hideSeconds
+        return Button {
+            if active { preferences.hideSeconds.toggle() }
+            else { focus = nil }
+        } label: {
+            Text(LedgerFormat.focusClock(elapsed, hideSeconds: hidden))
+                .font(.system(size: hidden ? 48 : 72, weight: .light))
+                .foregroundStyle(RoseInkTheme.heroNumber)
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                .frame(maxWidth: .infinity, minHeight: 104)
+                .contentTransition(.numericText())
+                .animation(.easeInOut(duration: 0.22), value: hidden)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(active ? "切换计时显示" : "待开始")
+        .accessibilityValue(LedgerFormat.focusClock(elapsed, hideSeconds: hidden))
+        .accessibilityHint(active ? (hidden ? "轻点显示秒数" : "轻点隐藏秒数") : "轻点收起键盘")
     }
 
     @ViewBuilder private func heading(isFree: Bool, name: String) -> some View {
@@ -212,8 +284,14 @@ struct FocusSessionView: View {
         }
     }
 
-    @ViewBuilder private func controls(_ snapshot: ActiveTimerSnapshot?, at date: Date) -> some View {
+    private var finishThreshold: Date? {
+        guard let snapshot = timer.snapshot, snapshot.accumulatedSeconds < 1 else { return nil }
+        return snapshot.runningSince?.addingTimeInterval(1 - snapshot.accumulatedSeconds)
+    }
+
+    @ViewBuilder private func controls(_ snapshot: ActiveTimerSnapshot?) -> some View {
         if let snapshot {
+            let canFinish = snapshot.elapsed(at: .now) >= 1 || finishThreshold.map { $0 == reachedFinishThreshold } == true
             HStack(spacing: 12) {
                 Button {
                     commitTitle()
@@ -232,15 +310,20 @@ struct FocusSessionView: View {
                     draft = timer.beginSave()
                 } label: { controlLabel("结束", icon: "stop.fill", primary: false) }
                     .buttonStyle(.plain)
-                    .disabled(snapshot.elapsed(at: date) < 1)
-                    .opacity(snapshot.elapsed(at: date) < 1 ? 0.5 : 1)
+                    .disabled(!canFinish)
+                    .opacity(canFinish ? 1 : 0.5)
             }
         } else {
             Button {
                 commitTitle()
                 focus = nil
                 timer.start(action: standbyAction, title: title,
-                            subject: selectedSubject.isEmpty ? nil : selectedSubject, draftNote: note)
+                            subject: selectedSubject.isEmpty ? nil : selectedSubject, draftNote: note,
+                            backdate: backdate)
+                if timer.snapshot == nil {
+                    backdate = nil
+                    error = "起计时间已超出可回溯范围，请重新选择。"
+                }
             } label: { primaryLabel("开始计时") }
                 .buttonStyle(.plain)
         }

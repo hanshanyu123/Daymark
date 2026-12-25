@@ -54,6 +54,7 @@ extension StudySession {
         return "\(title) · \(LedgerFormat.day(startedAt))\n\(LedgerFormat.range(startedAt, endedAt)) · \(metric) \(duration)\(warning)"
     }
 
+    // Older arrays retain the long pauses between their calendar-merged segments.
     var focusSegments: [FocusSegment] {
         let data = Data(segmentsJSON.utf8)
         let saved = (try? JSONDecoder().decode(StoredFocusSegments.self, from: data).parts)

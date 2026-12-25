@@ -12,7 +12,8 @@ struct PlanView: View {
         }
     }
 
-    let startFocus: (ActionItem?, String?) -> Void
+    let startFocus: (ActionItem?, String?, String) -> Void
+    @Environment(SubjectStore.self) private var subjectStore
     @Environment(TimerManager.self) private var timer
     @Environment(\.modelContext) private var context
     @Environment(CalendarSyncService.self) private var calendarSync
@@ -43,6 +44,7 @@ struct PlanView: View {
     private let celebrationStore = DailyCelebrationStore()
 
     var body: some View {
+        let facts = LedgerStore.facts(for: sessions, actions: items, weeks: weeks)
         TimelineView(.periodic(from: workout.active?.start ?? timelineStart, by: 60)) { timeline in
             List {
                 Section {
@@ -51,14 +53,14 @@ struct PlanView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     if segment == .today {
-                        todayHeadline(timeline.date)
+                        todayHeadline(timeline.date, facts: facts)
                     } else if segment == .week {
-                        weekHeadline(timeline.date)
+                        weekHeadline(timeline.date, facts: facts)
                     }
                 }
                 switch segment {
-                case .today: todaySections(timeline.date)
-                case .week: weekSections(timeline.date)
+                case .today: todaySections(timeline.date, facts: facts)
+                case .week: weekSections(timeline.date, facts: facts)
                 case .manage:
                     PlanManagementSections(
                         weekKey: weeks.key(for: timeline.date),
@@ -80,7 +82,7 @@ struct PlanView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if timer.snapshot == nil {
-                    Button { startFocus(nil, nil) } label: {
+                    Button { startFocus(nil, nil, "") } label: {
                         Label("自由计时", systemImage: "timer")
                     }
                     .accessibilityLabel("自由计时")
@@ -94,11 +96,10 @@ struct PlanView: View {
             }
         }
         .navigationDestination(item: $selectedAction) { item in
-            TaskDetailView(item: item) { subject in startFocus(item, subject) }
+            TaskDetailView(item: item) { subject in startFocus(item, subject, "") }
         }
         .sheet(item: $workoutToFinish) { draft in
             WorkoutRecordSheet(draft: draft, workout: workout, sync: calendarSync.autoRecords)
-                .presentationDetents([.medium, .large])
         }
         .sheet(item: $editor) { route in
             switch route {
@@ -141,9 +142,9 @@ struct PlanView: View {
         .planManagementDialogs(manageModel)
         .sensoryFeedback(.impact(weight: .light), trigger: feedback)
         .sensoryFeedback(.success, trigger: successFeedback)
-        .onAppear { seedCompletionBaseline() }
-        .onChange(of: todayCompletionDigest) { _, _ in
-            evaluateTodayTransitions()
+        .onAppear { seedCompletionBaseline(facts: facts) }
+        .onChange(of: todayCompletionDigest(facts: facts)) { _, _ in
+            evaluateTodayTransitions(facts: facts)
         }
         .ledgerError($error)
     }
@@ -153,11 +154,9 @@ struct PlanView: View {
         return item.weeklyTemplateId != nil ? "移出固定习惯『\(item.title)』？" : "删除行动『\(item.title)』？"
     }
 
-    @ViewBuilder private func todayHeadline(_ now: Date) -> some View {
-        let completion = computeTodaySnapshot(now: now)
-        let todaySeconds = sessions.filter {
-            weeks.calendar.isDate($0.startedAt, inSameDayAs: now)
-        }.reduce(0) { $0 + $1.durationSeconds }
+    @ViewBuilder private func todayHeadline(_ now: Date, facts: [SessionFact]) -> some View {
+        let completion = computeTodaySnapshot(now: now, facts: facts)
+        let todaySeconds = LedgerStatistics.seconds(on: now, facts: facts, calendar: weeks.calendar)
         PlanStudyHeadline(
             title: "今日已学",
             seconds: todaySeconds,
@@ -171,12 +170,11 @@ struct PlanView: View {
             .listRowSeparator(.hidden)
     }
 
-    @ViewBuilder private func weekHeadline(_ now: Date) -> some View {
+    @ViewBuilder private func weekHeadline(_ now: Date, facts: [SessionFact]) -> some View {
         let date = weeks.week(now, shiftedBy: weekOffset)
         let key = weeks.key(for: date)
         let all = items.filter { !$0.isArchived && $0.weekKey == key }
-        let total = sessions.filter { $0.weekKey == key }.reduce(0) { $0 + $1.durationSeconds }
-        let facts = sessions.map(\.fact)
+        let total = LedgerStatistics.seconds(in: key, facts: facts)
         let done = all.filter { $0.progress(with: facts).complete }.count
         PlanStudyHeadline(title: "本周已学", seconds: total, completed: done, total: all.count)
             .listRowInsets(EdgeInsets(top: 18, leading: 2, bottom: 6, trailing: 2))
@@ -188,7 +186,7 @@ struct PlanView: View {
             .listRowSeparator(.hidden)
     }
 
-    @ViewBuilder private func todaySections(_ now: Date) -> some View {
+    @ViewBuilder private func todaySections(_ now: Date, facts: [SessionFact]) -> some View {
         let dayStart = weeks.calendar.startOfDay(for: now)
         let dayEnd = weeks.day(dayStart, shiftedBy: 1)
         let key = weeks.key(for: now)
@@ -196,7 +194,6 @@ struct PlanView: View {
             !$0.isArchived && $0.weekKey == key && ($0.scope == .week ||
                 $0.isScheduled(on: now, weeks: weeks))
         }
-        let facts = sessions.map(\.fact)
         let checkedIn = checkedInActions(on: now)
         let schedule = items.filter {
             guard !$0.isArchived, let start = $0.scheduledStart, let end = $0.scheduledEnd else { return false }
@@ -241,13 +238,12 @@ struct PlanView: View {
         }
     }
 
-    @ViewBuilder private func weekSections(_ now: Date) -> some View {
+    @ViewBuilder private func weekSections(_ now: Date, facts: [SessionFact]) -> some View {
         let date = weeks.week(now, shiftedBy: weekOffset)
         let key = weeks.key(for: date)
         let weekly = items.filter { !$0.isArchived && $0.scope == .week && $0.weekKey == key }
         let all = items.filter { !$0.isArchived && $0.weekKey == key }
-        let total = sessions.filter { $0.weekKey == key }.reduce(0) { $0 + $1.durationSeconds }
-        let facts = sessions.map(\.fact)
+        let total = LedgerStatistics.seconds(in: key, facts: facts)
         let checkedIn = weekOffset == 0 ? checkedInActions(on: now) : []
         let done = all.filter { $0.progress(with: facts).complete }.count
         actionSection(title: "本周行动", items: weekly, day: nil, now: now, facts: facts, checkedIn: checkedIn, allowCheckIn: weekOffset == 0)
@@ -318,21 +314,6 @@ struct PlanView: View {
                             }
                             .tint(.orange)
                         }
-                        .contextMenu {
-                            Button { toggle(item) } label: {
-                                Label(item.isCompleted ? "取消完成" : "完成", systemImage: "checkmark")
-                            }
-                            Button { postpone(item, facts: facts) } label: {
-                                Label("顺延", systemImage: "arrow.right")
-                            }
-                            Button { editor = .action(item, item.scope) } label: {
-                                Label("编辑", systemImage: "pencil")
-                            }
-                            Divider()
-                            Button(role: .destructive) { pendingDelete = item } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
                 }
                 .onMove { source, destination in
                     do {
@@ -357,10 +338,10 @@ struct PlanView: View {
                            checkedIn: Bool, allowCheckIn: Bool) -> some View {
         let progress = day.map { item.dailyProgress(on: $0, with: facts) } ?? item.progress(with: facts)
         let period = day == nil || (item.scope == .week && item.dailyTargetMinutes == nil) ? "本周" : "今日"
-        let suffix = item.trackingKind == .count && checkedIn ? " · 今日已打卡" : ""
         let running = workout.runningWorkout(for: item.id)
+        let suffix = item.trackingKind == .count && checkedIn && running == nil ? " · 今日已打卡" : ""
         let canCheckIn = allowCheckIn && DailyCheckInStore.canCheckIn(item, on: now, weeks: weeks)
-        return HStack(spacing: 6) {
+        return HStack(spacing: 2) {
             Button {
                 selectedAction = item
             } label: {
@@ -368,12 +349,18 @@ struct PlanView: View {
                     Text(item.title)
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(RoseInkTheme.textPrimary)
-                    Text("\(period) \(LedgerFormat.progress(progress, kind: item.trackingKind))\(suffix)")
-                        .font(.system(size: 14)).monospacedDigit()
-                        .foregroundStyle(RoseInkTheme.textSecondary)
-                    if let running {
-                        WorkoutElapsedLabel(title: running.title, elapsed: now.timeIntervalSince(running.start))
+                    HStack(spacing: 0) {
+                        Text("\(period) \(LedgerFormat.progress(progress, kind: item.trackingKind))\(suffix)")
+                            .foregroundStyle(RoseInkTheme.textSecondary)
+                        if let running {
+                            let status = running.title == "健身" ? "健身中" : "进行中"
+                            let elapsed = max(0, Int(now.timeIntervalSince(running.start)))
+                            Text(" · \(status) \(LedgerFormat.shortDuration(elapsed / 60 * 60))")
+                                .foregroundStyle(RoseInkTheme.accent)
+                        }
                     }
+                    .font(.system(size: 14)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.75)
                     ActionProgressTrack(progress: progress, kind: item.trackingKind, shimmer: shimmeringActionId == item.id)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -382,6 +369,9 @@ struct PlanView: View {
             .buttonStyle(.plain)
             .accessibilityHint("查看行动详情")
 
+            if running == nil && !canCheckIn && item.trackingKind == .duration && allowCheckIn {
+                Spacer().frame(width: 44)
+            }
             if running != nil || canCheckIn {
                 workoutButton(running: running != nil, title: item.title) {
                     if let running { workoutToFinish = running }
@@ -397,7 +387,7 @@ struct PlanView: View {
                 let popped = poppedActionId == item.id
                 Button {
                     switch item.trackingKind {
-                    case .duration: startFocus(item, nil)
+                    case .duration: startFocus(item, nil, "")
                     case .count: changeCheckIn(item, checkedIn: !checkedIn)
                     case .check: toggle(item)
                     }
@@ -422,17 +412,49 @@ struct PlanView: View {
             }
         }
         .frame(minHeight: 68)
+        .contextMenu {
+            if item.trackingKind == .duration && allowCheckIn && timer.snapshot == nil {
+                focusMenu(for: item)
+                Divider()
+            }
+            Button { toggle(item) } label: {
+                Label(item.isCompleted ? "取消完成" : "完成", systemImage: "checkmark")
+            }
+            Button { postpone(item, facts: facts) } label: {
+                Label("顺延", systemImage: "arrow.right")
+            }
+            Button { editor = .action(item, item.scope) } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            Divider()
+            Button(role: .destructive) { pendingDelete = item } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder private func focusMenu(for item: ActionItem) -> some View {
+        if let recent = FocusShortcut.latest(for: item, actions: items, sessions: sessions) {
+            Button("继续上次：\(recent.label)", systemImage: "arrow.clockwise") {
+                startFocus(item, recent.subject, recent.note)
+            }
+            Divider()
+        }
+        let owner = SubjectStore.ownerKey(for: item.title)
+        ForEach(subjectStore.subjects(for: owner)) { subject in
+            Button(subject.name) { startFocus(item, subject.name, "") }
+        }
+        Button("不指定\(owner == "学习" ? "学科" : "子分类")") { startFocus(item, nil, "") }
     }
 
     private func workoutButton(running: Bool, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(running ? "结束" : "开始")
-                .font(.footnote.weight(.semibold))
+            Image(systemName: running ? "stop.fill" : "play.fill")
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(running ? RoseInkTheme.onAccent : RoseInkTheme.accent)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(running ? RoseInkTheme.accent : RoseInkTheme.accentSoft, in: Capsule())
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(width: 38, height: 38)
+                .background(running ? RoseInkTheme.accent : RoseInkTheme.accentSoft, in: Circle())
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -527,9 +549,9 @@ struct PlanView: View {
         persist { Task { calendarSync.pushPending(in: context) } }
     }
 
-    private var todayCompletionDigest: String {
+    private func todayCompletionDigest(facts: [SessionFact]) -> String {
         let now = Date.now
-        let snap = computeTodaySnapshot(now: now)
+        let snap = computeTodaySnapshot(now: now, facts: facts)
         let parts = snap.today.map { item in
             let state = snap.states[item.id] ?? (false, false)
             return "\(item.id.uuidString):\(state.daily ? 1 : 0):\(state.weekly ? 1 : 0)"
@@ -537,14 +559,13 @@ struct PlanView: View {
         return "\(snap.total)|\(snap.allComplete ? 1 : 0)|\(parts.joined(separator: ","))"
     }
 
-    private func computeTodaySnapshot(now: Date) -> (today: [ActionItem], states: [UUID: (daily: Bool, weekly: Bool)], completed: Int, total: Int, allComplete: Bool) {
+    private func computeTodaySnapshot(now: Date, facts: [SessionFact]) -> (today: [ActionItem], states: [UUID: (daily: Bool, weekly: Bool)], completed: Int, total: Int, allComplete: Bool) {
         let key = weeks.key(for: now)
         let required = items.filter { MilestoneFeedbackEvaluator.countsTowardToday($0, on: now, weeks: weeks) }
         let requiredIDs = Set(required.map(\.id))
         let today = items.filter {
             requiredIDs.contains($0.id) || (!$0.isArchived && $0.weekKey == key && $0.scope == .week)
         }
-        let facts = sessions.map(\.fact)
         let checkedIn = checkedInActions(on: now)
         var states: [UUID: (daily: Bool, weekly: Bool)] = [:]
         var completedCount = 0
@@ -558,16 +579,16 @@ struct PlanView: View {
         return (today, states, completedCount, required.count, allComplete)
     }
 
-    private func seedCompletionBaseline() {
-        let snap = computeTodaySnapshot(now: .now)
+    private func seedCompletionBaseline(facts: [SessionFact]) {
+        let snap = computeTodaySnapshot(now: .now, facts: facts)
         lastStates = snap.states
         lastAllTodayComplete = snap.allComplete
         didSeedStates = true
     }
 
-    private func evaluateTodayTransitions() {
+    private func evaluateTodayTransitions(facts: [SessionFact]) {
         let now = Date.now
-        let snap = computeTodaySnapshot(now: now)
+        let snap = computeTodaySnapshot(now: now, facts: facts)
         guard didSeedStates else {
             lastStates = snap.states
             lastAllTodayComplete = snap.allComplete
@@ -721,14 +742,14 @@ private struct ActionProgressTrack: View {
         let fraction = progress.complete ? 1 : max(0, progress.fraction)
         GeometryReader { geometry in
             let segments = max(progress.target, 1)
-            let pitch = min(26, geometry.size.width / CGFloat(segments))
+            let pitch = geometry.size.width / CGFloat(segments)
             if kind == .count && pitch >= 2 {
                 let filled = progress.complete ? segments : min(segments, max(0, progress.value))
                 let gap = min(4, pitch * 0.3)
                 HStack(spacing: gap) {
                     ForEach(0..<segments, id: \.self) { index in
                         Capsule().fill(index < filled ? RoseInkTheme.accent : RoseInkTheme.separator)
-                            .frame(width: pitch - gap)
+                            .frame(maxWidth: .infinity)
                     }
                 }
                 .overlay { ProgressShimmerOverlay(active: shimmer) }

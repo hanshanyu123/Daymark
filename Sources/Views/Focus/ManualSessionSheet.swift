@@ -16,8 +16,7 @@ struct ManualSessionSheet: View {
     @Query(sort: \StudySession.startedAt, order: .reverse) private var history: [StudySession]
     @FocusState private var focusedField: Field?
     @State private var summary: String
-    @State private var category: String
-    @State private var selectedSubject: String
+    @State private var classification: SessionCategoryDraft
     @State private var start: Date
     @State private var end: Date
     @State private var actionId: UUID?
@@ -46,11 +45,12 @@ struct ManualSessionSheet: View {
         let end = session?.endedAt ?? snapshot?.recordEndedAt ?? defaultEnd
         _end = State(initialValue: end)
         _start = State(initialValue: session?.startedAt ?? snapshot?.startedAt ?? end.addingTimeInterval(-3600))
-        let initialCategory = (session?.categoryName ?? snapshot?.categoryName ?? "").ledgerTrimmed
         _summary = State(initialValue: session?.summary ?? snapshot?.draftNote ?? "")
-        _category = State(initialValue: session?.categoryName ?? snapshot?.categoryName ?? action?.categoryName ?? "")
-        let actionCategory = action?.categoryName.ledgerTrimmed ?? ""
-        _selectedSubject = State(initialValue: (!initialCategory.isEmpty && initialCategory != actionCategory) ? initialCategory : "")
+        _classification = State(initialValue: SessionCategoryDraft(
+            original: snapshot?.linkedActionItemId == nil ? session?.categoryName : snapshot?.categoryName,
+            initialCategory: session?.categoryName ?? snapshot?.categoryName ?? action?.categoryName ?? "",
+            base: action?.categoryName
+        ))
         _actionId = State(initialValue: session?.actionItemId ?? snapshot?.linkedActionItemId ?? action?.id)
         _sync = State(initialValue: session.map { $0.calendarSyncStatusRaw != "none" } ?? sync)
     }
@@ -113,8 +113,10 @@ struct ManualSessionSheet: View {
                     if !isPointCheckIn && !isTimedWorkout {
                         subjectSelectorRow
                     }
-                    if selectedAction == nil && selectedSubject.isEmpty {
-                        TextField("自定义分类（选填）", text: $category)
+                    if selectedAction == nil && classification.subject.isEmpty {
+                        TextField("自定义分类（选填）", text: Binding(
+                            get: { classification.customCategory }, set: { classification.setCustomCategory($0) }
+                        ))
                             .focused($focusedField, equals: .category)
                             .submitLabel(.done)
                             .onSubmit { focusedField = nil }
@@ -142,7 +144,7 @@ struct ManualSessionSheet: View {
                 Button("添加") {
                     switch subjectStore.add(name: newSubjectName, for: ownerKey) {
                     case .success(let created):
-                        selectedSubject = created.name
+                        classification.select(created.name)
                     case .failure(let err) where err != .empty:
                         self.error = err.localizedDescription
                     case .failure:
@@ -165,6 +167,13 @@ struct ManualSessionSheet: View {
             reconcileSelectedSubject()
         }
         .onChange(of: actionId) { _, _ in
+            if let snapshot, snapshot.linkedActionItemId != nil {
+                if actionId != timer.attributedAction(for: snapshot, in: actions)?.id {
+                    classification.changeAction()
+                }
+            } else if session != nil {
+                classification.changeAction()
+            }
             reconcileSelectedSubject()
         }
         .onChange(of: start) { _, _ in
@@ -192,22 +201,7 @@ struct ManualSessionSheet: View {
     private var scopedSubjects: [SubjectItem] { subjectStore.subjects(for: ownerKey) }
 
     private func reconcileSelectedSubject() {
-        let current = selectedSubject.ledgerTrimmed
-        if !current.isEmpty {
-            let inScope = scopedSubjects.contains { $0.name.compare(current, options: .caseInsensitive) == .orderedSame }
-            if !inScope {
-                if let actionCategory = selectedAction?.categoryName.ledgerTrimmed, current == actionCategory {
-                    selectedSubject = ""
-                } else if selectedAction != nil {
-                    selectedSubject = ""
-                }
-            }
-        } else {
-            let rawCat = (session?.categoryName ?? snapshot?.categoryName ?? "").ledgerTrimmed
-            if let matched = scopedSubjects.first(where: { $0.name.compare(rawCat, options: .caseInsensitive) == .orderedSame }) {
-                selectedSubject = matched.name
-            }
-        }
+        classification.reconcile(base: selectedAction?.categoryName, subjects: scopedSubjects)
     }
 
     private var subjectSelectorRow: some View {
@@ -217,13 +211,16 @@ struct ManualSessionSheet: View {
                 .foregroundStyle(RoseInkTheme.textSecondary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    subjectChip(title: "不指定", selected: selectedSubject.isEmpty) {
-                        selectedSubject = ""
+                    subjectChip(title: "不指定", selected: classification.subject.isEmpty) {
+                        classification.select("")
+                    }
+                    if classification.showsOriginalSubject(in: scopedSubjects) {
+                        subjectChip(title: "原分类 · \(classification.subject)", selected: true) {}
                     }
                     ForEach(scopedSubjects) { subject in
-                        let isSelected = selectedSubject.compare(subject.name, options: .caseInsensitive) == .orderedSame
+                        let isSelected = classification.subject.compare(subject.name, options: .caseInsensitive) == .orderedSame
                         subjectChip(title: subject.name, selected: isSelected) {
-                            selectedSubject = subject.name
+                            classification.select(subject.name)
                         }
                     }
                     Button {
@@ -344,12 +341,10 @@ struct ManualSessionSheet: View {
                 return
             }
         }
-        let chosenSubject = selectedSubject.ledgerTrimmed
-        let fallbackCategory = chosenSubject.isEmpty ? category.ledgerTrimmed : chosenSubject
-        let group = !chosenSubject.isEmpty ? chosenSubject : (action?.categoryName ?? fallbackCategory)
+        let group = classification.category(base: action?.categoryName)
         let retainDetails = link.keepsOriginal || (session.map { $0.actionItemId == actionId && $0.categoryName == group } ?? false)
         let label = action?.title ?? (retainDetails ? session?.title ?? snapshot?.title : nil)
-            ?? snapshot?.customFreeTitle ?? (fallbackCategory.isEmpty ? (snapshot == nil ? "学习记录" : ActiveTimerSnapshot.defaultTitle) : fallbackCategory)
+            ?? snapshot?.customFreeTitle ?? (group.isEmpty ? (snapshot == nil ? "学习记录" : ActiveTimerSnapshot.defaultTitle) : group)
         let color = action?.colorToken ?? (retainDetails ? session?.colorToken ?? snapshot?.colorToken : nil)
             ?? LedgerCategory.color(for: group).rawValue
         let seconds = duration
@@ -388,5 +383,51 @@ struct ManualSessionSheet: View {
             dismiss()
             Task { calendar.pushPending(in: context) }
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+
+struct SessionCategoryDraft {
+    private var original: String?
+    private(set) var subject: String
+    private(set) var customCategory: String
+
+    init(original: String?, initialCategory: String, base: String?) {
+        self.original = original
+        self.customCategory = initialCategory
+        subject = initialCategory.ledgerTrimmed == base?.ledgerTrimmed ? "" : initialCategory.ledgerTrimmed
+    }
+
+    mutating func reconcile(base: String?, subjects: [SubjectItem]) {
+        if let original {
+            subject = original.ledgerTrimmed == base?.ledgerTrimmed ? "" : original.ledgerTrimmed
+        } else if base != nil, !containsSubject(in: subjects) {
+            subject = ""
+        }
+    }
+
+    func showsOriginalSubject(in subjects: [SubjectItem]) -> Bool {
+        original != nil && !subject.isEmpty && !containsSubject(in: subjects)
+    }
+
+    mutating func select(_ subject: String) {
+        original = nil
+        self.subject = subject
+        customCategory = ""
+    }
+
+    mutating func changeAction() { select("") }
+
+    mutating func setCustomCategory(_ name: String) {
+        select("")
+        customCategory = name
+    }
+
+    func category(base: String?) -> String {
+        original ?? (subject.isEmpty ? (base ?? customCategory.ledgerTrimmed) : subject)
+    }
+
+    private func containsSubject(in subjects: [SubjectItem]) -> Bool {
+        subjects.contains { $0.name.compare(subject, options: .caseInsensitive) == .orderedSame }
     }
 }

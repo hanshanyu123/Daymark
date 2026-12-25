@@ -8,6 +8,7 @@ struct RootTabView: View {
         let id = UUID()
         var action: ActionItem?
         var subject: String?
+        var note = ""
     }
 
     @State private var focusPresentation: FocusPresentation?
@@ -22,7 +23,8 @@ struct RootTabView: View {
     var body: some View {
         tabs
         .fullScreenCover(item: $focusPresentation) { presentation in
-            FocusSessionView(standbyAction: presentation.action, standbySubject: presentation.subject)
+            FocusSessionView(standbyAction: presentation.action, standbySubject: presentation.subject,
+                             standbyNote: presentation.note)
         }
         .alert("已有计时", isPresented: Binding(get: { occupiedTitle != nil },
                                              set: { if !$0 { occupiedTitle = nil } })) {
@@ -114,10 +116,12 @@ struct RootTabView: View {
         if focusPresentation == nil { focusPresentation = FocusPresentation() }
     }
 
-    private func startFocus(_ action: ActionItem?, _ subject: String? = nil) {
+    private func startFocus(_ action: ActionItem?, _ subject: String?, _ note: String) {
         switch timer.opening(for: action) {
-        case .standby, .current:
-            focusPresentation = FocusPresentation(action: action, subject: subject)
+        case .standby:
+            focusPresentation = FocusPresentation(action: action, subject: subject, note: note)
+        case .current:
+            showTimer()
         case .occupied(let title):
             occupiedTitle = title
         }

@@ -12,7 +12,7 @@ struct ArchivedActionsView: View {
 
     var body: some View {
         let archivedInWeek = actions.filter { $0.isArchived && $0.weekKey == weekKey }
-        let facts = sessions.map(\.fact)
+        let facts = LedgerStore.facts(for: sessions, actions: actions)
 
         List {
             Section {

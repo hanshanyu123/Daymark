@@ -27,9 +27,10 @@ final class RolloverTests: XCTestCase {
             context.insert(session)
             try context.save()
 
-            XCTAssertEqual(try LedgerStore.rollForward([original, completed], facts: [session.fact],
+            let facts = LedgerStore.facts(for: [session], actions: [original, completed])
+            XCTAssertEqual(try LedgerStore.rollForward([original, completed], facts: facts,
                                                         weekOf: monday, in: context), 1)
-            XCTAssertEqual(try LedgerStore.rollForward([original, completed], facts: [session.fact],
+            XCTAssertEqual(try LedgerStore.rollForward([original, completed], facts: facts,
                                                         weekOf: monday, in: context), 0)
             let rows = try context.fetch(FetchDescriptor<ActionItem>())
             let copy = try XCTUnwrap(rows.first { $0.rolledFromId == original.id })
@@ -38,8 +39,8 @@ final class RolloverTests: XCTestCase {
             XCTAssertEqual(copy.targetValue, 90)
             XCTAssertFalse(copy.hasSchedule)
             XCTAssertNil(copy.calendarEventIdentifier)
-            XCTAssertEqual(copy.progress(with: [session.fact]).value, 0)
-            XCTAssertEqual(original.progress(with: [session.fact]).value, 1800)
+            XCTAssertEqual(copy.progress(with: facts).value, 0)
+            XCTAssertEqual(original.progress(with: facts).value, 1800)
             XCTAssertEqual(original.weekKey, week)
             XCTAssertEqual(original.calendarEventIdentifier, "original-event")
         }

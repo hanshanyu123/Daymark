@@ -51,6 +51,11 @@ enum LedgerFormat {
         durationParts(seconds, style: style).map { "\($0.value) \($0.unit)" }.joined(separator: " ")
     }
 
+    static func focusClock(_ seconds: Int, hideSeconds: Bool) -> String {
+        guard hideSeconds else { return clock(seconds) }
+        return shortDuration(max(0, seconds) / 60 * 60)
+    }
+
     static func clock(_ seconds: Int) -> String {
         let seconds = max(0, seconds)
         return String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)

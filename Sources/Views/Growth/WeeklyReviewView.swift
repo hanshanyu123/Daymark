@@ -22,9 +22,11 @@ struct WeeklyReviewView: View {
     private var review: WeeklyReview? { reviews.first { $0.weekKey == key } }
 
     var body: some View {
-        let records = sessions.filter { $0.weekKey == key }
-        let facts = records.map(\.fact)
+        let facts = LedgerStore.facts(for: sessions, actions: actions, weeks: weeks).filter { $0.weekKey == key }
+        let recordIDs = Set(facts.compactMap(\.sessionID))
+        let records = sessions.filter { recordIDs.contains($0.id) }
         let weekActions = actions.filter { $0.weekKey == key && !$0.isArchived }
+        let goals = WeeklyGoal.results(for: date, today: .now, actions: weekActions, facts: facts, weeks: weeks)
         let seconds = facts.reduce(0) { $0 + $1.durationSeconds }
         let done = weekActions.filter { $0.progress(with: facts).complete }.count
         let categories = LedgerStatistics.categories(facts)
@@ -36,6 +38,11 @@ struct WeeklyReviewView: View {
                 LabeledContent("完成行动", value: "\(done)/\(weekActions.count)")
                 if let completedAt = review?.completedAt {
                     LabeledContent("已保存复盘", value: LedgerFormat.day(completedAt))
+                }
+            }
+            if !goals.isEmpty {
+                Section("本周目标达成") {
+                    ForEach(goals) { WeeklyGoalRow(goal: $0) }
                 }
             }
             if !categories.isEmpty {
@@ -59,7 +66,7 @@ struct WeeklyReviewView: View {
                 }
                 Button("生成周报图") {
                     makeReport(seconds: seconds, done: done, total: weekActions.count,
-                               categories: categories, outputs: Array(outputs.prefix(6)))
+                               goals: goals, categories: categories, outputs: Array(outputs.prefix(6)))
                 }
             }
         }
@@ -96,9 +103,9 @@ struct WeeklyReviewView: View {
     }
 
     @MainActor private func makeReport(seconds: Int, done: Int, total: Int,
-                                      categories: [LedgerStatistics.Category], outputs: [String]) {
+                                      goals: [WeeklyGoal], categories: [LedgerStatistics.Category], outputs: [String]) {
         let view = WeeklyReportImageView(period: weeks.label(for: date), seconds: seconds, done: done, total: total,
-                                         categories: categories, outputs: outputs, highlights: highlights,
+                                         goals: goals, categories: categories, outputs: outputs, highlights: highlights,
                                          blockers: blockers, nextWeekFocus: nextWeekFocus)
             .environment(\.colorScheme, colorScheme)
             .environment(\.dynamicTypeSize, .medium)
@@ -113,5 +120,22 @@ struct WeeklyReviewView: View {
             let url = try ExportFile.write(data, named: "Daymark-周报-\(key).png")
             report = ReportImage(image: image, url: url)
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct WeeklyGoalRow: View {
+    let goal: WeeklyGoal
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(goal.label).font(.subheadline.weight(.medium))
+            if !goal.missed.isEmpty {
+                Text("\(goal.missed.joined(separator: "、"))未达每日目标")
+                    .font(.footnote)
+                    .foregroundStyle(RoseInkTheme.textSecondary)
+            }
+        }
+        .monospacedDigit()
+        .padding(.vertical, 3)
     }
 }

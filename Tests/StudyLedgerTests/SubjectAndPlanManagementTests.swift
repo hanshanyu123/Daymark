@@ -79,7 +79,7 @@ final class SubjectAndPlanManagementTests: XCTestCase {
         try LedgerStore.save(context)
 
         let sessions = try context.fetch(FetchDescriptor<StudySession>())
-        let facts = sessions.map(\.fact)
+        let facts = LedgerStore.facts(for: sessions, actions: [fitness])
         let progress = fitness.progress(with: facts)
         XCTAssertEqual(progress.value, 1)
         XCTAssertEqual(progress.target, 3)

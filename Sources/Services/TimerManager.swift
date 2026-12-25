@@ -38,12 +38,14 @@ final class TimerManager {
         return snapshot.linkedActionItemId == action?.id ? .current : .occupied(snapshot.title)
     }
 
-    func start(action: ActionItem?, title: String = "", subject: String? = nil, draftNote: String = "", at date: Date = .now) {
-        guard snapshot == nil else { return }
+    func start(action: ActionItem?, title: String = "", subject: String? = nil, draftNote: String = "",
+               backdate: FocusStart? = nil, at date: Date = .now) {
+        let start = backdate?.date ?? date
+        guard snapshot == nil, start <= date, date.timeIntervalSince(start) <= 6 * 3600 else { return }
         let name = title.ledgerTrimmed
         let subjectName = subject?.ledgerTrimmed ?? ""
         let resolvedCategory = subjectName.isEmpty ? (action?.categoryName ?? "") : subjectName
-        update(ActiveTimerSnapshot(startedAt: date, runningSince: date,
+        update(ActiveTimerSnapshot(startedAt: start, runningSince: start,
                                    title: action?.title ?? (name.isEmpty ? ActiveTimerSnapshot.defaultTitle : name),
                                    linkedActionItemId: action?.id, linkedGoalId: action?.goal?.id,
                                    categoryName: resolvedCategory, colorToken: action?.colorToken ?? "blue", draftNote: draftNote,

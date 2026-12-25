@@ -15,10 +15,18 @@ struct FocusRibbonView: View {
         let animate: Bool
     }
 
+    static func frameInterval(mode: Mode, lowPowerMode: Bool, reduceMotion: Bool, isActive: Bool) -> TimeInterval? {
+        guard isActive, !reduceMotion else { return nil }
+        if lowPowerMode { return 1.0 / 12 }
+        return mode == .running ? 1.0 / 24 : 1.0 / 15
+    }
+
     var body: some View {
-        let playback = Playback(state: state, animate: !reduceMotion && scenePhase == .active)
-        TimelineView(.animation(minimumInterval: lowPower ? 1.0 / 20 : 1.0 / 60,
-                                paused: !playback.animate || (state != .running && !settling))) { timeline in
+        let interval = Self.frameInterval(mode: state, lowPowerMode: lowPower,
+                                          reduceMotion: reduceMotion, isActive: scenePhase == .active)
+        let playback = Playback(state: state, animate: interval != nil)
+        TimelineView(.animation(minimumInterval: interval,
+                                paused: interval == nil || (state != .running && !settling))) { timeline in
             let sample = motion.sample(at: timeline.date)
             Canvas { context, size in
                 drawSilk(in: context, size: size, sample: sample)

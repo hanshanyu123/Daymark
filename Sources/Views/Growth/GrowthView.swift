@@ -5,11 +5,15 @@ struct GrowthView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     private enum Segment: String, CaseIterable { case overview = "统计", history = "记录", review = "复盘" }
     @Environment(\.modelContext) private var context
+    @Environment(SubjectStore.self) private var subjectStore
     @Environment(CalendarSyncService.self) private var calendarSync
     @Query(sort: \StudySession.startedAt, order: .reverse) private var sessions: [StudySession]
+    @Query private var actions: [ActionItem]
     @State private var segment: Segment = .overview
     @State private var chartDays = 7
     @State private var offset = 0
+    @State private var query = ""
+    @State private var filter = RecordFilter.all
     @State private var pendingDeletion: StudySession?
     @State private var editor: StudySession?
     @State private var manual = false
@@ -18,26 +22,7 @@ struct GrowthView: View {
     private let weeks = WeekCalculator()
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            List {
-                RoseInkTabs(values: Segment.allCases, selection: $segment, title: { $0.rawValue })
-                    .roseInkRow(vertical: 0)
-                switch segment {
-                case .overview: overview(now: timeline.date)
-                case .history: history
-                case .review:
-                    Section {
-                        WeekSwitcher(offset: $offset, today: timeline.date).roseInkRow()
-                        NavigationLink("查看与填写复盘") {
-                            WeeklyReviewView(date: weeks.week(timeline.date, shiftedBy: offset))
-                        }.roseInkRow(separator: true)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(RoseInkTheme.surface)
-        }
+        content
         .navigationTitle("总览")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(RoseInkTheme.surface, for: .navigationBar, .tabBar)
@@ -58,14 +43,46 @@ struct GrowthView: View {
         .ledgerError($error)
     }
 
+    @ViewBuilder private var content: some View {
+        if segment == .history {
+            pages.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                             prompt: "搜索标题、学科或备注")
+        } else {
+            pages
+        }
+    }
+
+    private var pages: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            List {
+                RoseInkTabs(values: Segment.allCases, selection: $segment, title: { $0.rawValue })
+                    .roseInkRow(vertical: 0)
+                switch segment {
+                case .overview: overview(now: timeline.date)
+                case .history: history
+                case .review:
+                    Section {
+                        WeekSwitcher(offset: $offset, today: timeline.date).roseInkRow()
+                        NavigationLink("查看与填写复盘") {
+                            WeeklyReviewView(date: weeks.week(timeline.date, shiftedBy: offset))
+                        }.roseInkRow(separator: true)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(RoseInkTheme.surface)
+        }
+    }
+
     @ViewBuilder private func overview(now: Date) -> some View {
-        let facts = sessions.map(\.fact)
+        let facts = LedgerStore.facts(for: sessions, actions: actions, weeks: weeks)
         let weekly = facts.filter { $0.weekKey == weeks.key(for: now) }
         let bars = LedgerStatistics.daily(facts, through: now, count: chartDays, weeks: weeks)
         let today = bars.last?.seconds ?? 0
         let weeklySeconds = weekly.reduce(0) { $0 + $1.durationSeconds }
-        let streak = LedgerStatistics.streak(facts, today: now)
-        let distribution = distributionByTask ? taskDistribution(now: now) : LedgerStatistics.categories(weekly)
+        let streak = LedgerStatistics.streak(facts, today: now, weeks: weeks)
+        let distribution = distributionByTask ? taskDistribution(weekly) : LedgerStatistics.categories(weekly)
         Section {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
@@ -91,6 +108,9 @@ struct GrowthView: View {
             DailyStudyChart(days: bars, weeks: weeks)
         }
         .roseInkRow(vertical: 12, horizontal: 18)
+
+        FocusHoursChart(hours: FocusHours(sessions: sessions, through: now, weeks: weeks))
+            .roseInkRow(vertical: 12, horizontal: 18)
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -168,18 +188,64 @@ struct GrowthView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func taskDistribution(now: Date) -> [LedgerStatistics.Category] {
-        let weekly = sessions.filter { $0.weekKey == weeks.key(for: now) && $0.durationSeconds > 0 }
-        return Dictionary(grouping: weekly, by: \.title).map { title, records in
+    private func taskDistribution(_ weekly: [SessionFact]) -> [LedgerStatistics.Category] {
+        return Dictionary(grouping: weekly.filter { $0.durationSeconds > 0 }, by: \.title).map { title, records in
             LedgerStatistics.Category(name: title, seconds: records.reduce(0) { $0 + $1.durationSeconds },
                                       colorToken: records.first?.colorToken ?? "blue")
         }.sorted { $0.seconds == $1.seconds ? $0.name < $1.name : $0.seconds > $1.seconds }
     }
 
+    private var filters: [RecordFilter] {
+        var seen = Set<String>()
+        var options: [RecordFilter] = [.all]
+        let titles = actions.filter { !$0.isArchived }.sorted { $0.sortOrder < $1.sortOrder }.map(\.title)
+        for title in titles + sessions.map(\.title) where !title.isEmpty && seen.insert(title.lowercased()).inserted {
+            options.append(.action(title))
+        }
+        for category in subjectStore.subjects.map(\.name) + sessions.map(\.categoryName)
+            where !category.isEmpty && seen.insert(category.lowercased()).inserted {
+            options.append(.category(category))
+        }
+        return options
+    }
+
     @ViewBuilder private var history: some View {
-        let grouped = Dictionary(grouping: sessions) { weeks.calendar.startOfDay(for: $0.startedAt) }
-        if sessions.isEmpty {
-            Section { Text("开始专注或补录后，学习记录会出现在这里").foregroundStyle(RoseInkTheme.textSecondary).roseInkRow() }
+        let filtered = sessions.filter { filter.matches($0, query: query) }
+        let grouped = Dictionary(grouping: filtered) { weeks.calendar.startOfDay(for: $0.startedAt) }
+        let searching = filter != .all || !query.ledgerTrimmed.isEmpty
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(filters, id: \.self) { option in
+                    Button {
+                        filter = option
+                    } label: {
+                        Text(option.label)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(filter == option ? RoseInkTheme.accent : RoseInkTheme.textSecondary)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 8)
+                            .background(filter == option ? RoseInkTheme.accentSoft : RoseInkTheme.surfaceRaised, in: Capsule())
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(filter == option ? .isSelected : [])
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .roseInkRow(vertical: 6)
+        if searching && !filtered.isEmpty {
+            Text(RecordSummary(filtered).label)
+                .font(.subheadline.weight(.medium)).monospacedDigit()
+                .foregroundStyle(RoseInkTheme.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(RoseInkTheme.surfaceRaised, in: RoundedRectangle(cornerRadius: 16))
+                .roseInkRow(vertical: 4)
+        }
+        if filtered.isEmpty {
+            Text(searching ? "没有匹配的记录" : "开始专注或补录后，学习记录会出现在这里")
+                .foregroundStyle(RoseInkTheme.textSecondary).roseInkRow()
         }
         ForEach(grouped.keys.sorted(by: >), id: \.self) { day in
             Section(LedgerFormat.day(day)) {
@@ -206,6 +272,7 @@ struct GrowthView: View {
 struct SessionRow: View {
     let session: StudySession
     var showDate = false
+    var crossWeekSeconds: Int? = nil
 
     var body: some View {
         let segmentCount = session.focusSegments.count
@@ -218,7 +285,7 @@ struct SessionRow: View {
                     SyncGlyph(raw: session.calendarSyncStatusRaw).font(.caption).foregroundStyle(RoseInkTheme.textSecondary)
                 }
             }
-            Text("\(showDate ? LedgerFormat.day(session.startedAt) + " · " : "")\(timeLabel) · \(metricLabel)\(segmentCount > 1 ? " · 含 \(segmentCount) 段" : "")")
+            Text("\(showDate ? LedgerFormat.day(session.startedAt) + " · " : "")\(timeLabel) · \(metricLabel)\(segmentCount > 1 ? " · 含 \(segmentCount) 段" : "")\(contributionLabel)")
                 .font(.subheadline).foregroundStyle(RoseInkTheme.textSecondary)
             if !session.categoryName.isEmpty {
                 Label {
@@ -233,6 +300,11 @@ struct SessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 3)
         .contentShape(Rectangle())
+    }
+
+    private var contributionLabel: String {
+        guard let crossWeekSeconds, crossWeekSeconds > 0 else { return "" }
+        return " · 本周计入 \(LedgerFormat.hoursOrMinutes(crossWeekSeconds))"
     }
 
     private var timeLabel: String {

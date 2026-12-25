@@ -9,6 +9,7 @@ struct TaskDetailView: View {
     @Environment(SubjectStore.self) private var subjectStore
     @Environment(FocusPreferences.self) private var preferences
     @Query(sort: \StudySession.startedAt, order: .reverse) private var records: [StudySession]
+    @Query private var actions: [ActionItem]
     @State private var manual = false
     @State private var backfill = false
     @State private var feedback = 0
@@ -32,20 +33,21 @@ struct TaskDetailView: View {
         let now = Date.now
         let weeks = WeekCalculator()
         let currentWeek = item.weekKey == weeks.key(for: now)
-        let isToday = currentWeek && (item.scope == .week ||
-            item.scheduledDay.map { weeks.calendar.isDate($0, inSameDayAs: now) } == true)
-        let sessions = records.filter { $0.actionItemId == item.id && $0.weekKey == item.weekKey }
-        let facts = sessions.map(\.fact)
-        let checkedIn = sessions.contains {
+        let isToday = currentWeek && (item.scope == .week || item.isScheduled(on: now, weeks: weeks))
+        let facts = LedgerStore.facts(for: records, actions: actions, weeks: weeks).filter {
+            $0.actionItemId == item.id && $0.weekKey == item.weekKey
+        }
+        let taskRecords = LedgerStore.taskRecords(for: item, sessions: records, facts: facts)
+        let checkedIn = facts.contains {
             $0.countDelta > 0 && weeks.calendar.isDate($0.startedAt, inSameDayAs: now)
         }
         List {
             progressSection(now: now, currentWeek: currentWeek, isToday: isToday, facts: facts, checkedIn: checkedIn)
             if item.trackingKind == .duration {
-                subjectSection(sessions: sessions, isToday: isToday)
+                subjectSection(facts: facts, isToday: isToday)
             }
             scheduleSection
-            recordsSection(sessions: sessions)
+            recordsSection(taskRecords)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -121,13 +123,13 @@ struct TaskDetailView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: feedback)
         .sensoryFeedback(.success, trigger: successFeedback)
         .onAppear {
-            let state = currentCompletionState()
+            let state = currentCompletionState(facts: facts)
             lastDailyComplete = state.daily
             lastWeeklyComplete = state.weekly
             didSeedCompletion = true
         }
-        .onChange(of: detailCompletionDigest) { _, _ in
-            evaluateDetailCompletion()
+        .onChange(of: detailCompletionDigest(facts: facts)) { _, _ in
+            evaluateDetailCompletion(facts: facts)
         }
         .ledgerError($error)
     }
@@ -190,13 +192,11 @@ struct TaskDetailView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func currentCompletionState() -> (daily: Bool, weekly: Bool, isCurrentWeek: Bool) {
+    private func currentCompletionState(facts: [SessionFact]) -> (daily: Bool, weekly: Bool, isCurrentWeek: Bool) {
         let now = Date.now
         let weeks = WeekCalculator()
         let currentWeek = item.weekKey == weeks.key(for: now)
-        let sessions = records.filter { $0.actionItemId == item.id && $0.weekKey == item.weekKey }
-        let facts = sessions.map(\.fact)
-        let checkedIn = sessions.contains {
+        let checkedIn = facts.contains {
             $0.countDelta > 0 && weeks.calendar.isDate($0.startedAt, inSameDayAs: now)
         }
         let daily = item.trackingKind == .count ? checkedIn : item.dailyProgress(on: now, with: facts).complete
@@ -204,13 +204,13 @@ struct TaskDetailView: View {
         return (daily, weekly, currentWeek)
     }
 
-    private var detailCompletionDigest: String {
-        let s = currentCompletionState()
+    private func detailCompletionDigest(facts: [SessionFact]) -> String {
+        let s = currentCompletionState(facts: facts)
         return "\(s.daily ? 1 : 0)|\(s.weekly ? 1 : 0)|\(item.isCompleted ? 1 : 0)"
     }
 
-    private func evaluateDetailCompletion() {
-        let state = currentCompletionState()
+    private func evaluateDetailCompletion(facts: [SessionFact]) {
+        let state = currentCompletionState(facts: facts)
         guard didSeedCompletion else {
             lastDailyComplete = state.daily
             lastWeeklyComplete = state.weekly
@@ -331,7 +331,7 @@ struct TaskDetailView: View {
     private var tagPlaceholder: String { item.title.ledgerTrimmed == "学习" ? "如：专业课、数据结构与算法" : "如：背单词、听力" }
 
     @ViewBuilder
-    private func subjectSection(sessions: [StudySession], isToday: Bool) -> some View {
+    private func subjectSection(facts: [SessionFact], isToday: Bool) -> some View {
         let scopedSubjects = subjectStore.subjects(for: ownerKey)
         Section {
             if scopedSubjects.isEmpty {
@@ -356,7 +356,7 @@ struct TaskDetailView: View {
                 .listRowBackground(RoseInkTheme.surfaceRaised)
             } else {
                 ForEach(scopedSubjects) { subject in
-                    let subjectSeconds = sessions
+                    let subjectSeconds = facts
                         .filter { $0.categoryName.compare(subject.name, options: .caseInsensitive) == .orderedSame }
                         .reduce(0) { $0 + $1.durationSeconds }
                     HStack(spacing: 12) {
@@ -440,15 +440,18 @@ struct TaskDetailView: View {
         }
     }
 
-    private func recordsSection(sessions: [StudySession]) -> some View {
+    private func recordsSection(_ rows: [LedgerStore.TaskRecord]) -> some View {
         Section("本周学习记录") {
-            if sessions.isEmpty {
+            if rows.isEmpty {
                 Text("还没有学习记录")
                     .foregroundStyle(RoseInkTheme.textSecondary)
                     .listRowBackground(RoseInkTheme.surfaceRaised)
             }
-            ForEach(sessions) { session in
-                Button { editRecord = session } label: { SessionRow(session: session, showDate: true) }
+            ForEach(rows) { row in
+                let session = row.session
+                Button { editRecord = session } label: {
+                    SessionRow(session: session, showDate: true, crossWeekSeconds: row.crossWeekSeconds)
+                }
                     .buttonStyle(.plain)
                     .listRowBackground(RoseInkTheme.surfaceRaised)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {

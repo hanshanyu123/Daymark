@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 
 struct BackupFocusPreferences: Codable {
+    let hideSeconds: Bool?
     let liveActivityEnabled: Bool
     let calendarSplitThresholdMinutes: Int
     let defaultFreeTimerTarget: String
@@ -9,6 +10,7 @@ struct BackupFocusPreferences: Codable {
 
     @MainActor init(defaults: UserDefaults) {
         let preferences = FocusPreferences(defaults: defaults)
+        hideSeconds = preferences.hideSeconds
         liveActivityEnabled = preferences.liveActivityEnabled
         calendarSplitThresholdMinutes = preferences.calendarSplitThresholdMinutes
         defaultFreeTimerTarget = preferences.defaultFreeTimerTarget
@@ -16,10 +18,12 @@ struct BackupFocusPreferences: Codable {
     }
 
     var values: [String: Any] {
-        [FocusPreferences.liveActivityEnabledKey: liveActivityEnabled,
+        var result: [String: Any] = [FocusPreferences.liveActivityEnabledKey: liveActivityEnabled,
          FocusPreferences.calendarSplitThresholdMinutesKey: calendarSplitThresholdMinutes,
          FocusPreferences.defaultFreeTimerTargetKey: defaultFreeTimerTarget,
          FocusPreferences.goalCompletionFeedbackKey: goalCompletionFeedback]
+        if let hideSeconds { result[FocusPreferences.hideSecondsKey] = hideSeconds }
+        return result
     }
 }
 

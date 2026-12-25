@@ -3,6 +3,7 @@ import Observation
 
 @MainActor @Observable
 final class FocusPreferences {
+    nonisolated static let hideSecondsKey = "studyledger.hideSeconds"
     nonisolated static let liveActivityEnabledKey = "studyledger.liveActivityEnabled"
     nonisolated static let calendarSplitThresholdMinutesKey = "studyledger.calendarSplitThresholdMinutes"
     nonisolated static let defaultFreeTimerTargetKey = "studyledger.defaultFreeTimerTarget"
@@ -11,6 +12,10 @@ final class FocusPreferences {
     nonisolated static let noAutoAttributionToken = "__none__"
 
     private let defaults: UserDefaults
+
+    var hideSeconds: Bool {
+        didSet { defaults.set(hideSeconds, forKey: Self.hideSecondsKey) }
+    }
 
     var liveActivityEnabled: Bool {
         didSet { defaults.set(liveActivityEnabled, forKey: Self.liveActivityEnabledKey) }
@@ -34,6 +39,7 @@ final class FocusPreferences {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        hideSeconds = defaults.bool(forKey: Self.hideSecondsKey)
         liveActivityEnabled = defaults.object(forKey: Self.liveActivityEnabledKey) as? Bool ?? true
         calendarSplitThresholdMinutes = Self.readCalendarSplitThresholdMinutes(from: defaults)
         defaultFreeTimerTarget = defaults.string(forKey: Self.defaultFreeTimerTargetKey) ?? ""
@@ -42,6 +48,7 @@ final class FocusPreferences {
 
     func reload() {
         let restored = FocusPreferences(defaults: defaults)
+        hideSeconds = restored.hideSeconds
         liveActivityEnabled = restored.liveActivityEnabled
         calendarSplitThresholdMinutes = restored.calendarSplitThresholdMinutes
         defaultFreeTimerTarget = restored.defaultFreeTimerTarget

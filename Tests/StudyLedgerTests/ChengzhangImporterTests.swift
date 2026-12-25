@@ -82,7 +82,7 @@ final class ChengzhangImporterTests: XCTestCase {
             let studied = try XCTUnwrap(items.first { $0.id == hours.actionItemId })
             XCTAssertEqual(studied.weeklyTemplateId, study.id)
             XCTAssertEqual(studied.dailyTargetMinutes, 360)
-            XCTAssertEqual(studied.progress(with: rows.map(\.fact)).value, 18900)
+            XCTAssertEqual(studied.progress(with: LedgerStore.facts(for: rows, actions: [studied])).value, 18900)
             let reviews = try context.fetch(FetchDescriptor<WeeklyReview>())
             XCTAssertNotNil(reviews.first { $0.weekKey == "2026-W48" }?.completedAt)
             XCTAssertEqual(reviews.first { $0.weekKey == "2026-W49" }?.nextWeekFocus, "早起")
